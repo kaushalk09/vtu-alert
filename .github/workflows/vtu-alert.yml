@@ -1,0 +1,116 @@
+name: VTU Internship Alert
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: vtu-monitor
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Check portal
+        run: |
+          cat > monitor.py <<'PY'
+          import html, json, os, re, time
+          from pathlib import Path
+          import requests
+
+          API = "https://vtuapi.internyet.in/api/v2/internships"
+          SEEN = Path("seen.json")
+          MAX_PAGES = 5
+
+          INCLUDE = re.compile(r"\b(software|web|full[ -]?stack|front[ -]?end|back[ -]?end|python|java|javascript|react|android|app dev\w*|data (science|analy\w*)|machine learning|artificial intelligence|ai|ml|cloud|devops|cyber ?security|network\w*|information technology|computer|programming|ui/?ux|electronics|embedded|vlsi|iot|internet of things|pcb|robotics|semiconductor|ece)\b", re.I)
+          EXCLUDE = re.compile(r"\b(civil|mechanical|autocad|construction|automobile|structural)\b", re.I)
+
+
+          def find_items(data):
+              if isinstance(data, list) and data and all(isinstance(x, dict) and "slug" in x for x in data):
+                  return data
+              children = data.values() if isinstance(data, dict) else []
+              for child in children:
+                  found = find_items(child)
+                  if found:
+                      return found
+              return []
+
+
+          def fetch(kind):
+              items, ids = [], set()
+              for page in range(1, MAX_PAGES + 1):
+                  r = requests.get(API, params={"internship_type": kind, "sort_by": "latest", "page": page},
+                                   headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"}, timeout=30)
+                  r.raise_for_status()
+                  new = [x for x in find_items(r.json()) if x["slug"] not in ids]
+                  if not new:
+                      break
+                  ids.update(x["slug"] for x in new)
+                  items += new
+                  time.sleep(1)
+              return items
+
+
+          def relevant(item):
+              title = str(item.get("name") or item.get("title") or item["slug"].replace("-", " "))
+              if EXCLUDE.search(title):
+                  return False
+              text = title + " " + json.dumps([item.get(k) for k in ("description", "skills", "category", "categories")])
+              return bool(INCLUDE.search(text))
+
+
+          def is_open(item):
+              company = item.get("company") or {}
+              return (item.get("is_application_enabled") is not False
+                      and company.get("is_application_enabled") is not False
+                      and not company.get("is_under_scrutiny")
+                      and not item.get("is_closed_or_removed"))
+
+
+          def send(text):
+              plain = html.unescape(re.sub(r"</?b>", "", text))
+              r = requests.post("https://ntfy.sh/", json={"topic": "vtu-588706d13d55", "title": "VTU Internship",
+                                "message": plain, "priority": 4}, timeout=30)
+              r.raise_for_status()
+
+
+          def main():
+              seen = set(json.loads(SEEN.read_text())) if SEEN.exists() else set()
+              total = 0
+              for kind in ("Free", "Stipend"):
+                  items = fetch(kind)
+                  total += len(items)
+                  for item in items:
+                      slug = item["slug"]
+                      if slug in seen or not is_open(item) or not relevant(item):
+                          continue
+                      title = item.get("name") or item.get("title") or slug
+                      company = (item.get("company") or {}).get("name", "")
+                      send(f"🚨 <b>Naya {kind} internship</b>\n{html.escape(str(title))}\n{html.escape(str(company))}\n"
+                           f"Jaldi apply karo: https://vtu.internyet.in/internships/{slug}")
+                      seen.add(slug)
+                      SEEN.write_text(json.dumps(sorted(seen)))
+                      time.sleep(3)
+              if total == 0:
+                  raise SystemExit("API se koi data nahi mila")
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python monitor.py
+        env:
+          PYTHONUNBUFFERED: "1"
+      - name: Save seen list
+        if: always()
+        run: |
+          [ -f seen.json ] || exit 0
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add seen.json
+          git diff --cached --quiet || (git commit -m "update seen" && git push)
