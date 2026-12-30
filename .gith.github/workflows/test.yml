@@ -1,0 +1,52 @@
+name: VTU Test
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pip install requests
+      - name: Test
+        run: |
+          cat > t.py <<'PY'
+          import re, json, requests
+
+          API = "https://vtuapi.internyet.in/api/v2/internships"
+          H = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+          INCLUDE = re.compile(r"\b(software|web|full[ -]?stack|front[ -]?end|back[ -]?end|python|java|javascript|react|android|app dev\w*|data (science|analy\w*)|machine learning|artificial intelligence|ai|ml|cloud|devops|cyber ?security|network\w*|information technology|computer|programming|ui/?ux|electronics|embedded|vlsi|iot|internet of things|pcb|robotics|semiconductor|ece)\b", re.I)
+          EXCLUDE = re.compile(r"\b(civil|mechanical|autocad|construction|automobile|structural)\b", re.I)
+
+
+          def find_items(data):
+              if isinstance(data, list) and data and all(isinstance(x, dict) and "slug" in x for x in data):
+                  return data
+              for child in (data.values() if isinstance(data, dict) else []):
+                  found = find_items(child)
+                  if found:
+                      return found
+              return []
+
+
+          def send(title, text):
+              requests.post("https://ntfy.sh/", json={"topic": "vtu-588706d13d55", "title": title, "message": text, "priority": 5}, timeout=30)
+
+
+          for kind in ("Stipend", "Free"):
+              r = requests.get(API, params={"internship_type": kind, "sort_by": "latest", "page": 1}, headers=H, timeout=30)
+              print(kind, r.status_code)
+              data = r.json()
+              items = find_items(data)[:3]
+              print(kind, "items found:", len(items))
+              if not items:
+                  keys = list(data.keys()) if isinstance(data, dict) else "list"
+                  send("TEST - " + kind, "API returned no items. Top keys: " + str(keys))
+                  continue
+              for item in items:
+                  name = item.get("name") or item.get("title") or item["slug"]
+                  company = (item.get("company") or {}).get("name", "")
+                  text = str(name) + " " + json.dumps([item.get(k) for k in ("description", "skills", "category", "categories")])
+                  ok = bool(INCLUDE.search(text)) and not EXCLUDE.search(str(name))
+                  send("TEST - " + kind,
+                       f"{name}\n{company}\nFilter: {'PASS' if ok else 'BLOCKED'}\nhttps://vtu.internyet.in/internships/{item['slug']}")
+          PY
+          python t.py
