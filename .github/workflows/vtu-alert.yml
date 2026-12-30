@@ -25,8 +25,8 @@ jobs:
 
           API = "https://vtuapi.internyet.in/api/v2/internships"
           STATE = Path("state.json")
-          MAX_PAGES = 5
-          MAX_EXISTING = 30
+          MAX_PAGES = 40
+          MAX_EXISTING = 15
           H = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 
           INCLUDE = re.compile(r"\b(software|web|full[ -]?stack|front[ -]?end|back[ -]?end|python|java|javascript|react|android|app dev\w*|data (science|analy\w*)|machine learning|artificial intelligence|ai|ml|cloud|devops|cyber ?security|network\w*|information technology|computer|programming|ui/?ux|electronics|embedded|vlsi|iot|internet of things|pcb|robotics|semiconductor|ece)\b", re.I)
@@ -53,7 +53,8 @@ jobs:
                       break
                   ids.update(x["slug"] for x in new)
                   items += new
-                  time.sleep(1)
+                  time.sleep(0.5)
+              items.sort(key=lambda x: x.get("id") or 0, reverse=True)
               return items
 
 
@@ -103,7 +104,7 @@ jobs:
               for kind in ("Stipend", "Free"):
                   items = fetch(kind)
                   total += len(items)
-                  existing_sent = 0
+                  sent = 0
                   for item in items:
                       slug = item["slug"]
                       if slug in seen:
@@ -111,10 +112,10 @@ jobs:
                       seen.add(slug)
                       if not relevant(item) or not is_open(item):
                           continue
-                      if first and existing_sent >= MAX_EXISTING:
+                      if first and sent >= MAX_EXISTING:
                           continue
+                      sent += 1
                       tag = "ALREADY LISTED" if first else "NEW"
-                      existing_sent += 1 if first else 0
                       name = item.get("name") or item.get("title") or slug
                       company = (item.get("company") or {}).get("name", "")
                       send(f"{tag} - {kind} internship",
