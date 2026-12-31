@@ -9,7 +9,7 @@ jobs:
       - name: Test
         run: |
           cat > t.py <<'PY'
-          import re, json, requests
+          import re, json, time, requests
 
           API = "https://vtuapi.internyet.in/api/v2/internships"
           H = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
@@ -32,21 +32,24 @@ jobs:
 
 
           for kind in ("Stipend", "Free"):
-              r = requests.get(API, params={"internship_type": kind, "sort_by": "latest", "page": 1}, headers=H, timeout=30)
-              print(kind, r.status_code)
-              data = r.json()
-              items = find_items(data)[:3]
-              print(kind, "items found:", len(items))
-              if not items:
-                  keys = list(data.keys()) if isinstance(data, dict) else "list"
-                  send("TEST - " + kind, "API returned no items. Top keys: " + str(keys))
-                  continue
-              for item in items:
+              items, ids = [], set()
+              for page in range(1, 500):
+                  r = requests.get(API, params={"internship_type": kind, "sort_by": "latest", "page": page}, headers=H, timeout=30)
+                  new = [x for x in find_items(r.json()) if x["slug"] not in ids]
+                  if not new:
+                      break
+                  ids.update(x["slug"] for x in new)
+                  items += new
+                  time.sleep(0.5)
+              items.sort(key=lambda x: x.get("id") or 0, reverse=True)
+              print(kind, "total items:", len(items))
+              send("NEWEST - " + kind, f"Total {kind} internships read: {len(items)}")
+              for item in items[:5]:
                   name = item.get("name") or item.get("title") or item["slug"]
                   company = (item.get("company") or {}).get("name", "")
                   text = str(name) + " " + json.dumps([item.get(k) for k in ("description", "skills", "category", "categories")])
                   ok = bool(INCLUDE.search(text)) and not EXCLUDE.search(str(name))
-                  send("TEST - " + kind,
-                       f"{name}\n{company}\nFilter: {'PASS' if ok else 'BLOCKED'}\nhttps://vtu.internyet.in/internships/{item['slug']}")
+                  send("NEWEST - " + kind,
+                       f"id {item.get('id')}: {name}\n{company}\nFilter: {'PASS' if ok else 'BLOCKED'}\nhttps://vtu.internyet.in/internships/{item['slug']}")
           PY
           python t.py
