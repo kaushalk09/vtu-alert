@@ -95,16 +95,35 @@ jobs:
                       and not deadline_passed(d))
 
 
+          def is_restricted(d):
+              c = d.get("company") or {}
+              if d.get("is_closed_or_removed") or deadline_passed(d):
+                  return False
+              return bool(c.get("is_under_scrutiny")
+                          or c.get("is_application_enabled") is False
+                          or d.get("is_application_enabled") is False)
+
+
           def send(title, text):
               r = requests.post("https://ntfy.sh/", json={"topic": "vtu-588706d13d55", "title": title,
                                 "message": text, "priority": 5}, timeout=30)
               r.raise_for_status()
 
 
+          def load_state():
+              if not STATE.exists():
+                  return None
+              d = json.loads(STATE.read_text())
+              if isinstance(d, list):
+                  return {"seen": d, "restricted": []}
+              return d
+
+
           def check_once():
-              seen = set(json.loads(STATE.read_text())) if STATE.exists() else None
-              first = seen is None
-              seen = seen or set()
+              state = load_state()
+              first = state is None
+              seen = set(state["seen"]) if state else set()
+              restricted = set(state.get("restricted", [])) if state else set()
               total = 0
               for kind in ("Stipend", "Free"):
                   items = fetch(kind)
@@ -112,23 +131,37 @@ jobs:
                   sent = 0
                   for item in items:
                       slug = item["slug"]
+                      if not relevant(item):
+                          seen.add(slug)
+                          continue
+                      name = item.get("name") or item.get("title") or slug
+                      company = (item.get("company") or {}).get("name", "")
+                      link = f"https://vtu.internyet.in/internships/{slug}"
+                      opn = is_open(item)
+                      if slug in restricted and opn:
+                          restricted.discard(slug)
+                          seen.add(slug)
+                          send(f"NOW LIVE - {kind} internship (was under scrutiny)",
+                               f"{name}\n{company}\nThis was restricted before and is live now.\nApply now: {link}")
+                          time.sleep(1)
+                          continue
+                      if not opn:
+                          if is_restricted(item):
+                              restricted.add(slug)
+                          seen.add(slug)
+                          continue
                       if slug in seen:
                           continue
                       seen.add(slug)
-                      if not relevant(item) or not is_open(item):
-                          continue
                       if first and sent >= MAX_EXISTING:
                           continue
                       sent += 1
                       tag = "ALREADY LISTED" if first else "NEW"
-                      name = item.get("name") or item.get("title") or slug
-                      company = (item.get("company") or {}).get("name", "")
-                      send(f"{tag} - {kind} internship",
-                           f"{name}\n{company}\nApply now: https://vtu.internyet.in/internships/{slug}")
+                      send(f"{tag} - {kind} internship", f"{name}\n{company}\nApply now: {link}")
                       time.sleep(1)
               if total == 0:
                   raise RuntimeError("No data from API")
-              STATE.write_text(json.dumps(sorted(seen)))
+              STATE.write_text(json.dumps({"seen": sorted(seen), "restricted": sorted(restricted)}))
 
 
           def save_state():
