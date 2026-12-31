@@ -1,0 +1,90 @@
+name: VTU Paid Test
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pip install requests
+      - name: Paid test
+        run: |
+          cat > p.py <<'PY'
+          import re, json, time, requests
+
+          API = "https://vtuapi.internyet.in/api/v2/internships"
+          H = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+          INCLUDE = re.compile(r"\b(software|web|full[ -]?stack|front[ -]?end|back[ -]?end|python|java|javascript|react|android|app dev\w*|data (science|analy\w*)|machine learning|artificial intelligence|ai|ml|cloud|devops|cyber ?security|network\w*|information technology|computer|programming|ui/?ux|electronics|embedded|vlsi|iot|internet of things|pcb|robotics|semiconductor|ece)\b", re.I)
+          EXCLUDE = re.compile(r"\b(civil|mechanical|autocad|construction|automobile|structural)\b", re.I)
+          BLR = re.compile(r"bengaluru|bangalore", re.I)
+
+
+          def find_items(data):
+              if isinstance(data, list) and data and all(isinstance(x, dict) and "slug" in x for x in data):
+                  return data
+              for child in (data.values() if isinstance(data, dict) else []):
+                  found = find_items(child)
+                  if found:
+                      return found
+              return []
+
+
+          def send(title, text):
+              requests.post("https://ntfy.sh/", json={"topic": "vtu-588706d13d55", "title": title, "message": text, "priority": 5}, timeout=30)
+
+
+          def fee_of(item):
+              digits = re.sub(r"[^\d.]", "", str(item.get("fee") or ""))
+              try:
+                  return float(digits) if digits else 0.0
+              except ValueError:
+                  return 0.0
+
+
+          def in_bengaluru(item):
+              parts = [item.get(k) for k in ("city", "address", "location", "apply_locations")]
+              return bool(BLR.search(json.dumps(parts)))
+
+
+          def fetch(params):
+              items, ids = [], set()
+              for page in range(1, 500):
+                  p = dict(params, sort_by="latest", page=page)
+                  r = requests.get(API, params=p, headers=H, timeout=30)
+                  if r.status_code != 200:
+                      break
+                  new = [x for x in find_items(r.json()) if x["slug"] not in ids]
+                  if not new:
+                      break
+                  ids.update(x["slug"] for x in new)
+                  items += new
+                  time.sleep(0.3)
+              return items
+
+
+          items = fetch({"internship_type": "Paid"})
+          print("Paid filter items:", len(items))
+          if not items:
+              items = fetch({})
+              print("No filter items:", len(items))
+
+          paid = [x for x in items if fee_of(x) > 0]
+          good = []
+          for x in paid:
+              name = str(x.get("name") or x.get("title") or x["slug"])
+              text = name + " " + json.dumps([x.get(k) for k in ("description", "skills", "category", "categories")])
+              if EXCLUDE.search(name) or not INCLUDE.search(text):
+                  continue
+              if not in_bengaluru(x):
+                  continue
+              good.append(x)
+          good.sort(key=fee_of)
+
+          send("PAID TEST", f"Read {len(items)} internships, {len(paid)} paid, {len(good)} paid IT/Electronics in Bengaluru")
+          for x in good[:10]:
+              name = x.get("name") or x.get("title") or x["slug"]
+              company = (x.get("company") or {}).get("name", "")
+              send("PAID - Rs " + str(int(fee_of(x))),
+                   f"{name}\n{company}\nFee: Rs {int(fee_of(x))}\nhttps://vtu.internyet.in/internships/{x['slug']}")
+              time.sleep(1)
+          PY
+          python p.py
