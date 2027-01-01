@@ -65,7 +65,7 @@ jobs:
 
           def relevant(item):
               title = str(item.get("name") or item.get("title") or item["slug"].replace("-", " "))
-              if EXCLUDE.search(title):
+              if EXCLUDE.search(title) and not INCLUDE.search(title):
                   return False
               text = title + " " + json.dumps([item.get(k) for k in ("description", "skills", "category", "categories")])
               return bool(INCLUDE.search(text))
